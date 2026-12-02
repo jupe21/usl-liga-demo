@@ -7,10 +7,9 @@
      Google preglednica mora ostati deljena kot "Anyone with the link – Viewer",
      sicer stran podatkov ne more prebrati.
 
-     ZA IZPOLNITI: v data-ekipe vpiši naslov strani s člani ekip, npr.
-     https://ssum.um.si/clani-ekip/ – takrat krogci ekip v razporedu in na
-     lestvicah postanejo povezave na to stran. Dokler je prazen, krogci niso
-     povezave in vse ostalo dela normalno naprej.
+     data-ekipe je naslov strani s člani ekip; krogci ekip v razporedu, na
+     lestvicah, pri strelcih in kaznih so povezave nanjo (z ?ekipa= in &sport=).
+     Prazen atribut = krogci niso povezave, vse ostalo dela normalno naprej.
 -->
 
 <div
@@ -474,6 +473,7 @@
       Košarka: {
         draw: false,
         diff: "Koši",
+        reg: "20:0",
         kolicnik: false,
         note:
           "Zmaga 2 točki, poraz 0 točk. Predana tekma se registrira z 20:0. Pri enakem številu točk odloča razlika v koših na vseh tekmah, nato na medsebojni tekmi." +
@@ -485,6 +485,7 @@
       Nogomet: {
         draw: true,
         diff: "Goli",
+        reg: "3:0",
         kolicnik: false,
         note:
           "Zmaga 3 točke, neodločeno 1 točka, poraz 0 točk. Pri enakem številu točk odloča razlika v zadetkih na vseh tekmah, nato na medsebojni tekmi." +
@@ -496,6 +497,7 @@
       "Odbojka M": {
         draw: false,
         diff: "Nizi",
+        reg: "2:0",
         kolicnik: true,
         note:
           "Zmaga z 2:0 ali 2:1 prinese 2 točki, poraz 0 točk. Pri enakem številu točk odloča količnik nizov, nato količnik točk v nizih, nato medsebojna tekma." +
@@ -505,6 +507,7 @@
       "Odbojka Ž": {
         draw: false,
         diff: "Nizi",
+        reg: "2:0",
         kolicnik: true,
         note:
           "Zmaga z 2:0 ali 2:1 prinese 2 točki, poraz 0 točk. Pri enakem številu točk odloča količnik nizov, nato količnik točk v nizih, nato medsebojna tekma." +
@@ -703,7 +706,7 @@
     function parseKazni(text) {
       var rows = csvGrid(text),
         out = [],
-        stolpci = [],
+        glava = [],
         hi = -1;
       for (var i = 0; i < rows.length && hi < 0; i++) {
         var najd = [];
@@ -714,16 +717,9 @@
           SPORTS.forEach(function (sport) {
             if (v.indexOf(sport.toLowerCase()) >= 0) sp = sport;
           });
-          if (sp) najd.push({ j: j, kaj: "ime", sport: sp, vrsta: "" });
-          else if (v.indexOf("prepoved") >= 0)
-            najd.push({
-              j: j,
-              kaj: "ime",
-              sport: null,
-              vrsta: "prepoved igranja",
-            });
-          else if (/karton|kazn|tehni|prekr/.test(v))
-            najd.push({ j: j, kaj: "opis" });
+          if (sp) najd.push({ j: j, kaj: "ime", sport: sp });
+          else if (v.indexOf("prepoved") >= 0) najd.push({ j: j, kaj: "prepoved" });
+          else najd.push({ j: j, kaj: "opis" });
         });
         if (
           najd.some(function (x) {
@@ -731,38 +727,66 @@
           })
         ) {
           hi = i;
-          stolpci = najd;
+          glava = najd;
         }
       }
       if (hi < 0) return out;
-      // Stolpec brez športa (prepoved igranja) pripada zadnjemu športu na levi,
-      // stolpec z opisom pa imenu, ki stoji levo od njega.
-      var zadnji = null;
-      stolpci.forEach(function (st, idx) {
-        if (st.kaj !== "ime") return;
-        if (st.sport) zadnji = st.sport;
-        else st.sport = zadnji;
-        for (var k = idx + 1; k < stolpci.length; k++) {
-          if (stolpci[k].kaj === "ime") break;
-          if (stolpci[k].kaj === "opis") {
-            st.opisJ = stolpci[k].j;
-            break;
-          }
-        }
+      // Blok posameznega športa sega od stolpca z imeni do naslednjega stolpca
+      // z imeni; vsi vmesni stolpci (tudi neoznačeni) so kartoni oz. opombe.
+      var imena = glava.filter(function (x) {
+          return x.kaj === "ime";
+        }),
+        prepovedJ = glava
+          .filter(function (x) {
+            return x.kaj === "prepoved";
+          })
+          .map(function (x) {
+            return x.j;
+          });
+      imena.forEach(function (st, k) {
+        st.konec = k + 1 < imena.length ? imena[k + 1].j : 1e9;
       });
+      function razbij(celica) {
+        var m = celica.match(/^(.*?)\s*\(([^)]+)\)\s*$/);
+        return {
+          igralec: m ? m[1].trim() : celica,
+          ekipa: m ? m[2].trim().toUpperCase() : "",
+        };
+      }
       rows.slice(hi + 1).forEach(function (r) {
-        stolpci.forEach(function (st) {
-          if (st.kaj !== "ime") return;
+        imena.forEach(function (st) {
           var celica = ime(r[st.j]);
           if (!celica) return;
-          var m = celica.match(/^(.*?)\s*\(([^)]+)\)\s*$/);
-          var opis = st.opisJ == null ? "" : (r[st.opisJ] || "").trim();
+          var kdo = razbij(celica),
+            kartoni = [],
+            opombe = [];
+          for (var j = st.j + 1; j < st.konec && j < r.length; j++) {
+            var v = ime(r[j]);
+            if (!v) continue;
+            var jePrepoved = prepovedJ.indexOf(j) >= 0;
+            if (jePrepoved && !/^prepoved/i.test(v) && /\([^)]+\)\s*$/.test(v)) {
+              // Stara postavitev: v stolpcu »prepoved igranja« stoji ime igralca.
+              var p = razbij(v);
+              out.push({
+                sport: st.sport,
+                igralec: p.igralec,
+                ekipa: p.ekipa,
+                kartoni: [],
+                opomba: "",
+                prepoved: true,
+              });
+              continue;
+            }
+            if (jePrepoved || /^prepoved/i.test(v)) opombe.push(v);
+            else kartoni.push(v);
+          }
           out.push({
-            sport: st.sport || "",
-            igralec: m ? m[1].trim() : celica,
-            ekipa: m ? m[2].trim().toUpperCase() : "",
-            vrsta: opis || st.vrsta,
-            prepoved: st.vrsta === "prepoved igranja",
+            sport: st.sport,
+            igralec: kdo.igralec,
+            ekipa: kdo.ekipa,
+            kartoni: kartoni,
+            opomba: opombe.join("; "),
+            prepoved: !!opombe.length,
           });
         });
       });
@@ -1297,7 +1321,9 @@
           ? (ven.length === 1 ? "Ekipa " : "Ekipe ") +
             ven.join(", ") +
             (ven.length === 1 ? " je izstopila" : " so izstopile") +
-            " iz tekmovanja; preostale tekme so registrirane z 2:0 za nasprotnika" +
+            " iz tekmovanja; preostale tekme so registrirane z " +
+            R.reg +
+            " za nasprotnika" +
             " in na razporedu niso prikazane. "
           : "") +
         R.note +
@@ -1359,16 +1385,34 @@
     // Kazni so brez kroga, zato na lestvico ne vplivajo; odbitek točk za
     // neopravičen izostanek še naprej pride iz stolpca opomba v preglednici.
     function kazenOpis(r) {
-      var v = (r.vrsta || "").trim();
-      if (r.prepoved)
-        return (
-          "Prepoved igranja" +
-          (v && v !== "prepoved igranja" ? " – " + v : "")
-        );
-      if (!v) return state.sport === "Košarka" ? "Tehnična napaka" : "Kazen";
-      if (/^rumen/i.test(v)) return "Rumen karton";
-      if (/^rde/i.test(v)) return "Rdeč karton";
-      return v.charAt(0).toUpperCase() + v.slice(1);
+      var k = r.kartoni || [],
+        rumen = 0,
+        rdec = 0,
+        drugo = [];
+      k.forEach(function (v) {
+        if (/^rumen/i.test(v)) rumen++;
+        else if (/^rde/i.test(v)) rdec++;
+        else drugo.push(v);
+      });
+      var d = [];
+      if (rumen) d.push((rumen > 1 ? rumen + "x " : "") + "rumen karton");
+      if (rdec) d.push((rdec > 1 ? rdec + "x " : "") + "rdeč karton");
+      drugo.forEach(function (v) {
+        d.push(v);
+      });
+      if (!d.length)
+        return r.prepoved
+          ? "Prepoved igranja"
+          : state.sport === "Košarka"
+          ? "Tehnična napaka"
+          : "Kazen";
+      var s = d.join(", ");
+      return s.charAt(0).toUpperCase() + s.slice(1);
+    }
+
+    function velikaZac(s) {
+      s = (s || "").trim();
+      return s ? s.charAt(0).toUpperCase() + s.slice(1) : "";
     }
 
     function renderKazni() {
@@ -1381,17 +1425,31 @@
         );
       vrste.sort(function (a, b) {
         return (
-          (a.prepoved ? 1 : 0) - (b.prepoved ? 1 : 0) ||
+          (b.prepoved ? 1 : 0) - (a.prepoved ? 1 : 0) ||
           a.igralec.localeCompare(b.igralec, "sl")
         );
       });
+      var jeOpomba = vrste.some(function (r) {
+        return !!r.opomba;
+      });
       var out = "";
       vrste.forEach(function (r) {
-        out += "<tr>" + igralecCell(r) + "<td>" + esc(kazenOpis(r)) + "</td></tr>";
+        out +=
+          "<tr>" +
+          igralecCell(r) +
+          "<td>" +
+          esc(kazenOpis(r)) +
+          "</td>" +
+          (jeOpomba ? '<td class="t">' + esc(velikaZac(r.opomba)) + "</td>" : "") +
+          "</tr>";
       });
       return (
         '<div class="usl-wrap"><table><thead><tr><th class="t">Igralec</th>' +
-        "<th>Kazen</th></tr></thead><tbody>" +
+        "<th>" +
+        (state.sport === "Košarka" ? "Kazen" : "Kartoni") +
+        "</th>" +
+        (jeOpomba ? '<th class="t">Opomba</th>' : "") +
+        "</tr></thead><tbody>" +
         out +
         "</tbody></table></div>" +
         '<div class="usl-note">Evidenca kazni, ki jo vodi koordinator lige. ' +
